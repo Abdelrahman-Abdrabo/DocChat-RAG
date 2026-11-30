@@ -46,7 +46,7 @@ class HybridRetriever:
         if not self.chunks:
             return []
         q = self.embedder.embed([query])[0]
-        semantic = self.vectors @ q
+        semantic = self.vectors @ q    # cosine similarity (we normalized the words)
         keyword = self.bm25.scores(query)
         fused = np.zeros(len(self.chunks))
         for weight, scores in ((self.vector_weight, semantic), (1 - self.vector_weight, keyword)):
