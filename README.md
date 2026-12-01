@@ -18,6 +18,8 @@ Everything runs on free tools: a free LLM API key and local embeddings. No paid 
 
 ## How it works
 
+![Project map](docs/infographic.png)
+
 1. **Load** - each file is read as text and cut into overlapping chunks, breaking at paragraph or sentence ends (`docchat/loaders.py`).
 2. **Search** - for each question, the chunks are ranked two ways: by meaning (local embeddings) and by keywords (BM25). The two rankings are merged with reciprocal rank fusion and the top chunks win (`docchat/retriever.py`).
 3. **Answer** - the LLM writes an answer using those chunks, in the same language as the question (`docchat/pipeline.py`).
