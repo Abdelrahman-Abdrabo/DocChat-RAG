@@ -5,28 +5,29 @@ import logging
 import gradio as gr
 
 from .config import settings
-from .embeddings import LocalEmbedder
-from .llm import LLM
-from .loaders import ALLOWED_TYPES, load_text, split_text
+from .embeddings import build_embedder
+from .llm import build_chat_models
+from .loaders import ALLOWED_TYPES, load_documents, split_documents
 from .pipeline import answer_question
-from .retriever import HybridRetriever
+from .retriever import build_hybrid_retriever
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 logger = logging.getLogger("docchat")
 
 _embedder = None
-_llm = None
+_answer_llm = None
+_verify_llm = None
 # Index cache here, NOT in gr.State (a dict in gr.State broke the Gradio API schema).
 _cache: dict = {}
 
 
 def _get_models():
-    global _embedder, _llm
+    global _embedder, _answer_llm, _verify_llm
     if _embedder is None:
-        _embedder = LocalEmbedder(settings.embedding_model)
-    if _llm is None:
-        _llm = LLM()
-    return _embedder, _llm
+        _embedder = build_embedder(settings.embedding_model)
+    if _answer_llm is None:
+        _answer_llm, _verify_llm = build_chat_models()
+    return _embedder, _answer_llm, _verify_llm
 
 
 def _paths(files) -> list[str]:
@@ -41,15 +42,10 @@ def _fingerprint(paths: list[str]) -> str:
     return h.hexdigest()
 
 
-def build_retriever(paths: list[str], embedder) -> HybridRetriever:
-    chunks, seen = [], set()
-    for p in paths:
-        for chunk in split_text(load_text(p), settings.chunk_size, settings.chunk_overlap):
-            if chunk not in seen:  # skip duplicates across files
-                seen.add(chunk)
-                chunks.append(chunk)
+def build_retriever(paths: list[str], embedder):
+    chunks = split_documents(load_documents(paths), settings.chunk_size, settings.chunk_overlap)
     logger.info("Indexed %d chunks from %d file(s)", len(chunks), len(paths))
-    return HybridRetriever(chunks, embedder, settings.vector_weight)
+    return build_hybrid_retriever(chunks, embedder, settings.top_k, settings.vector_weight)
 
 
 def respond(question, files, history):
@@ -60,13 +56,18 @@ def respond(question, files, history):
         if not files:
             raise ValueError("Upload at least one document first.")
         paths = _paths(files)
-        embedder, llm = _get_models()
+        embedder, answer_llm, verify_llm = _get_models()
         fp = _fingerprint(paths)
         if _cache.get("fp") != fp:  # only re-index when the files changed
             _cache["retriever"] = build_retriever(paths, embedder)
             _cache["fp"] = fp
         result = answer_question(
-            question, _cache["retriever"], llm, settings.top_k, settings.max_retries
+            question,
+            _cache["retriever"],
+            answer_llm,
+            verify_llm,
+            settings.top_k,
+            settings.max_retries,
         )
         history += [
             {"role": "user", "content": question},
@@ -105,3 +106,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
