@@ -1,13 +1,16 @@
-"""Turn text into vectors. Runs locally and is free: no API key."""
-import numpy as np
+"""Turn text into vectors with a local sentence-transformers model.
+
+Runs on your machine and is free: no API key. The model is multilingual, so
+Arabic and English documents both work.
+"""
+from langchain_core.embeddings import Embeddings
 
 
-class LocalEmbedder:
-    def __init__(self, model_name: str):
-        # Imported here so the tests and the CLI help don't need to load the big model.
-        from sentence_transformers import SentenceTransformer
+def build_embedder(model_name: str) -> Embeddings:
+    # Imported inside the function so the tests never download the model.
+    from langchain_huggingface import HuggingFaceEmbeddings
 
-        self.model = SentenceTransformer(model_name)
-
-    def embed(self, texts: list[str]) -> np.ndarray:
-        return np.asarray(self.model.encode(texts, normalize_embeddings=True))
+    return HuggingFaceEmbeddings(
+        model_name=model_name,
+        encode_kwargs={"normalize_embeddings": True},  # unit-length vectors: cosine = dot product
+    )
