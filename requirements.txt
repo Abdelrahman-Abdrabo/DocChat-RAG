@@ -1,7 +1,26 @@
-gradio>=5.0
-openai>=1.40
+# LangChain: the pieces the app is built from
+# core: documents, prompts, parsers, the Embeddings interface
+langchain-core>=1.0
+# the text splitter
+langchain-text-splitters>=1.0
+# file loaders (PDF, DOCX, TXT) and BM25Retriever
+# (this package prints a sunset notice on import; it is still where those classes live)
+langchain-community>=0.4
+# EnsembleRetriever: fuses the keyword ranking and the meaning ranking
+langchain-classic>=1.0
+# ChatOpenAI, which talks to Groq, Gemini, OpenRouter or a local Ollama
+langchain-openai>=1.0
+# HuggingFaceEmbeddings: local vectors, no API key
+langchain-huggingface>=1.0
+
+# LangGraph: runs the retrieve -> generate -> verify pipeline
+langgraph>=1.0
+
+# What the LangChain pieces above need to read files and run the model
 sentence-transformers>=3.0
-numpy>=1.26
 pypdf>=4.0
-python-docx>=1.1
+docx2txt>=0.8
+
+# Settings and the web app
 python-dotenv>=1.0
+gradio>=5.0
