@@ -20,8 +20,8 @@ class Settings:
     chunk_overlap: int = 100     # characters shared between neighbouring chunks
     top_k: int = 5               # chunks sent to the LLM
     debug: bool = os.getenv("DOCCHAT_DEBUG", "1") == "1"  # print retrieved chunks in the terminal
-    vector_weight: float = 0.5   # semantic search weight (keyword gets 1 - this)
-    max_retries: int = 2         # how many times we redo an answer the verifier rejects
+    vector_weight: float = 0.5   # meaning vs keyword weight in the hybrid retriever
+    max_retries: int = 2         # how many times we redo an answer the checker rejects
     max_total_mb: int = 100      # upload size limit
 
 

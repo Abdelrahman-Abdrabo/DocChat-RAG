@@ -1,73 +1,127 @@
+"""Offline tests: fake embeddings and fake chat models, so no downloads and no API key."""
 import numpy as np
+from langchain_core.documents import Document
+from langchain_core.embeddings import Embeddings
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
-from docchat.loaders import split_text
-from docchat.pipeline import NO_ANSWER, answer_question
-from docchat.retriever import BM25, HybridRetriever
-
-
-class FakeEmbedder:
-    """Bag-of-letters vectors: deterministic and offline, good enough to test the plumbing."""
-
-    def embed(self, texts):
-        out = np.zeros((len(texts), 26))
-        for i, t in enumerate(texts):
-            for ch in t.lower():
-                if "a" <= ch <= "z":
-                    out[i, ord(ch) - 97] += 1
-        norms = np.linalg.norm(out, axis=1, keepdims=True)
-        return out / np.where(norms == 0, 1, norms)
+from docchat.loaders import split_documents
+from docchat.pipeline import NO_ANSWER, answer_question, build_graph
+from docchat.retriever import build_hybrid_retriever
 
 
-class FakeLLM:
-    def __init__(self, replies):
-        self.replies = list(replies)
-        self.calls = 0
+class FakeEmbeddings(Embeddings):
+    """Bag-of-words vectors: texts that share words get similar vectors.
 
-    def ask(self, prompt, **kw):
+    Offline, deterministic, and good enough to test the plumbing without
+    downloading a real model.
+    """
+
+    size = 64
+
+    def embed_documents(self, texts):
+        return [self._vector(text) for text in texts]
+
+    def embed_query(self, text):
+        return self._vector(text)
+
+    def _vector(self, text):
+        vector = [0.0] * self.size
+        for word in text.lower().split():
+            word = "".join(character for character in word if character.isalnum())
+            if word:
+                vector[sum(ord(character) for character in word) % self.size] += 1.0
+        length = float(np.linalg.norm(vector)) or 1.0
+        return [count / length for count in vector]
+
+
+class CountingChatModel(FakeListChatModel):
+    """A fake chat model that also counts how many times it was called."""
+
+    calls: int = 0
+
+    def _call(self, *args, **kwargs):
         self.calls += 1
-        return self.replies.pop(0)
+        return super()._call(*args, **kwargs)
 
 
-def test_split_text_overlaps_and_drops_noise():
-    text = ("Sentence number one is here. " * 60).strip()
-    chunks = split_text(text, size=200, overlap=40)
-    assert len(chunks) > 3
-    assert all(len(c) <= 200 for c in chunks)
-    assert split_text("tiny") == []
+def chunks(*texts):
+    return [Document(page_content=text, metadata={"source": "test.txt"}) for text in texts]
 
 
-def test_bm25_prefers_matching_doc():
-    s = BM25(["cats and dogs", "stock market news", "dogs bark loudly"]).scores("stock market")
-    assert s.argmax() == 1
+def test_split_documents_cuts_into_chunks():
+    text = " ".join(f"Sentence number {number} is here." for number in range(60))
+    result = split_documents(chunks(text), chunk_size=200, chunk_overlap=40)
+    assert len(result) > 3
+    assert all(len(chunk.page_content) <= 200 for chunk in result)
 
 
-def test_hybrid_finds_relevant_chunk():
-    chunks = ["The invoice total is 500 dollars.", "Weather is sunny in Cairo today."]
-    r = HybridRetriever(chunks, FakeEmbedder())
-    assert r.search("invoice total", k=1) == [chunks[0]]
+def test_split_documents_drops_duplicate_chunks():
+    result = split_documents(chunks("same text", "same text"), chunk_size=200, chunk_overlap=40)
+    assert len(result) == 1
 
 
-def test_pipeline_happy_path():
-    r = HybridRetriever(["The invoice total is 500 dollars."], FakeEmbedder())
-    llm = FakeLLM(["It is 500 dollars.", '{"supported": true, "unsupported_claims": []}'])
-    res = answer_question("invoice total?", r, llm)
-    assert res.answer == "It is 500 dollars."
-    assert "Yes" in res.verification
+def test_keyword_side_prefers_the_matching_chunk():
+    retriever = build_hybrid_retriever(
+        chunks("cats and dogs", "stock market news", "dogs bark loudly"),
+        FakeEmbeddings(),
+        top_k=1,
+        vector_weight=0.0,  # keywords only
+    )
+    assert retriever.invoke("stock market")[0].page_content == "stock market news"
 
 
-def test_pipeline_no_passages():
-    # With no chunks indexed, the pipeline says NO_ANSWER without calling the LLM.
-    r = HybridRetriever([], FakeEmbedder())
-    llm = FakeLLM([])
-    res = answer_question("capital of France?", r, llm)
-    assert res.answer == NO_ANSWER
-    assert llm.calls == 0
+def test_hybrid_retriever_finds_the_relevant_chunk():
+    retriever = build_hybrid_retriever(
+        chunks(
+            "The invoice total is 500 dollars.",
+            "Weather is sunny in Cairo today.",
+            "The team meets on Monday mornings.",
+            "Coffee is served in the kitchen.",
+            "The printer lives on the second floor.",
+        ),
+        FakeEmbeddings(),
+        top_k=1,
+    )
+    assert retriever.invoke("invoice total")[0].page_content.startswith("The invoice total")
 
 
-def test_pipeline_retries_are_capped():
-    r = HybridRetriever(["Some passage about invoices and totals."], FakeEmbedder())
-    bad = '{"supported": false, "unsupported_claims": ["made up"]}'
-    llm = FakeLLM(["draft", bad] * 3)
-    res = answer_question("invoices?", r, llm, max_retries=2)
-    assert llm.calls == 3 * 2  # 3 attempts x (answer + verify), then stops
-    assert "No" in res.verification
+def test_no_documents_means_no_answer_without_calling_the_model():
+    llm = CountingChatModel(responses=["this reply must never be used"])
+    result = answer_question("capital of France?", None, llm, llm, debug=False)
+    assert result.answer == NO_ANSWER
+    assert llm.calls == 0  # the model was never called
+
+
+def test_graph_is_three_named_nodes():
+    graph = build_graph(None, CountingChatModel(responses=[]), CountingChatModel(responses=[]))
+    assert {"retrieve", "generate", "verify"} <= set(graph.get_graph().nodes)
+
+
+def test_pipeline_answers_and_verifies():
+    retriever = build_hybrid_retriever(chunks("The invoice total is 500 dollars."), FakeEmbeddings())
+    llm = CountingChatModel(
+        responses=["It is 500 dollars.", '{"supported": true, "unsupported_claims": [], "notes": ""}']
+    )
+    result = answer_question("invoice total?", retriever, llm, llm, debug=False)
+    assert result.answer == "It is 500 dollars."
+    assert "Yes" in result.verification
+    assert result.sources
+    assert llm.calls == 2  # one answer call, one check call
+
+
+def test_rejected_answers_are_retried_then_capped():
+    retriever = build_hybrid_retriever(chunks("Some passage about invoices and totals."), FakeEmbeddings())
+    rejected = '{"supported": false, "unsupported_claims": ["made up"]}'
+    llm = CountingChatModel(responses=["draft", rejected] * 3)
+    result = answer_question("invoices?", retriever, llm, llm, max_retries=2, debug=False)
+    assert llm.calls == 6  # 3 attempts, each one answer + one check
+    assert "No" in result.verification
+
+
+def test_unreadable_checker_reply_keeps_the_answer():
+    retriever = build_hybrid_retriever(chunks("The invoice total is 500 dollars."), FakeEmbeddings())
+    llm = CountingChatModel(responses=["It is 500 dollars.", "sorry, no json here"])
+    result = answer_question("invoice total?", retriever, llm, llm, debug=False)
+    assert result.answer == "It is 500 dollars."
+    assert "unreadable" in result.verification
+

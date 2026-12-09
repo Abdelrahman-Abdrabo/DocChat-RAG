@@ -1,41 +1,42 @@
-"""Read PDF, DOCX, TXT and MD files into plain text, then cut the text into chunks."""
+"""Read PDF, DOCX, TXT and MD files with LangChain loaders, then cut them into chunks."""
 from pathlib import Path
+
+from langchain_community.document_loaders import Docx2txtLoader, PyPDFLoader, TextLoader
+from langchain_core.documents import Document
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 ALLOWED_TYPES = (".pdf", ".docx", ".txt", ".md")
 
-
-def load_text(path: str) -> str:
-    ext = Path(path).suffix.lower()
-    if ext == ".pdf":
-        from pypdf import PdfReader
-
-        return "\n\n".join((page.extract_text() or "") for page in PdfReader(path).pages)
-    if ext == ".docx":
-        from docx import Document
-
-        return "\n".join(p.text for p in Document(path).paragraphs)
-    if ext in (".txt", ".md"):
-        return Path(path).read_text(encoding="utf-8", errors="ignore")
-    raise ValueError(f"Unsupported file type: {ext}")
+# One LangChain loader per file type. TextLoader gets an explicit encoding so a
+# UTF-8 file with Arabic text reads the same on Windows, Linux and macOS.
+_LOADERS = {
+    ".pdf": (PyPDFLoader, {}),
+    ".docx": (Docx2txtLoader, {}),
+    ".txt": (TextLoader, {"encoding": "utf-8"}),
+    ".md": (TextLoader, {"encoding": "utf-8"}),
+}
 
 
-def split_text(text: str, size: int = 800, overlap: int = 150) -> list[str]:
-    """Cut text into overlapping chunks, preferring to break at paragraph or sentence ends."""
-    text = text.strip()
-    if not text:
-        return []
-    chunks, start = [], 0
-    while start < len(text):
-        end = min(start + size, len(text))
-        if end < len(text):
-            window = text[start:end]
-            cut = max(window.rfind("\n\n"), window.rfind(". "), window.rfind("\n"))
-            if cut > size // 2:
-                end = start + cut + 1
-        chunk = text[start:end].strip()
-        if len(chunk) >= 30:  # drop tiny noise chunks
+def load_documents(paths: list[str]) -> list[Document]:
+    """Turn each file into LangChain Documents (one per PDF page, one per other file)."""
+    documents = []
+    for path in paths:
+        suffix = Path(path).suffix.lower()
+        if suffix not in _LOADERS:
+            raise ValueError(f"Unsupported file type: {suffix}")
+        loader_class, options = _LOADERS[suffix]
+        documents.extend(loader_class(path, **options).load())
+    return documents
+
+
+def split_documents(documents: list[Document], chunk_size: int = 1000, chunk_overlap: int = 100) -> list[Document]:
+    """Cut the documents into overlapping chunks, then drop blanks and duplicates."""
+    splitter = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+    chunks, seen = [], set()
+    for chunk in splitter.split_documents(documents):
+        text = chunk.page_content.strip()
+        if text and text not in seen:  # the same paragraph can appear in two files
+            seen.add(text)
             chunks.append(chunk)
-        if end >= len(text):
-            break
-        start = max(end - overlap, start + 1)
     return chunks
+
